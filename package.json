@@ -24,7 +24,7 @@
     }
   },
   "scripts": {
-    "check": "node --check index.js && node --check lib/adapter.js && node --check lib/pipeline.js && node --check lib/router.js && node --check lib/reference.js && node --check lib/aggregator.js && node --check lib/ledger.js && node --check lib/prices.js && node --check lib/prompts.js"
+    "check": "node --check index.js && node --check lib/adapter.js && node --check lib/pipeline.js && node --check lib/router.js && node --check lib/reference.js && node --check lib/ledger.js && node --check lib/prices.js && node --check lib/prompts.js && node --check lib/wire.js"
   },
   "keywords": [
     "dsh",
