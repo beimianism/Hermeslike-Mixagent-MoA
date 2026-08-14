@@ -1,0 +1,41 @@
+{
+  "name": "hermeslike-moa",
+  "version": "0.1.0",
+  "description": "DSH plugin — Hermes-style Mixture-of-Agents request aggregator: router → parallel reference advisors → aggregator stream, with dual-provider failover (official + OpenCode Go) and V4P triple-gate cost guard.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "AGENTS.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check lib/adapter.js && node --check lib/pipeline.js && node --check lib/router.js && node --check lib/reference.js && node --check lib/aggregator.js && node --check lib/ledger.js && node --check lib/prices.js && node --check lib/prompts.js"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "deepseek-harness",
+    "hermes",
+    "moa",
+    "mixture-of-agents",
+    "aggregator",
+    "llm"
+  ],
+  "license": "MIT"
+}
