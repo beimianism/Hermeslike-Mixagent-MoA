@@ -18,6 +18,7 @@ import {
   redactReferenceText,
   trimMessagesForReference,
 } from '../lib/reference.js';
+import { FLASH_ID, MIX_ID, PRO_ID } from '../lib/prices.js';
 
 let passed = 0;
 function ok(name) { passed++; console.log(`  ✓ ${name}`); }
@@ -308,6 +309,71 @@ console.log('\n[7] adapter go-cooldown demotion');
   assert.equal(adapter.activePipeline(), go, 'cooldown elapsed → go retried');
   assert.equal(go.failures, 0, 'failures reset on cooldown recovery');
   ok('go cooldown demotion semantics');
+}
+
+// ── 8. model routing semantics: mix explicit; unknown id → flash direct;
+//        direct pro passes the V4P gate ──────────────────────────────────
+console.log('\n[8] model routing semantics');
+{
+  const { server, seenBodies } = await startServer();
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 1, refTemps: [0.6],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'display',
+  });
+  const conn = { settings: { privacyFilter: 'display', aggregatorModel: undefined }, referenceWindow: 1024 * 1024 };
+  const messages = [{ role: 'user', content: 'hello' }];
+
+  // 未知模型 id → flash 直连（绝不静默触发 MoA）。
+  await collect(pipeline.stream({ model: 'deepseek-v4-unknown', messages, signal: undefined }, conn));
+  const unknownBodies = seenBodies.filter((b) => b.stream === true);
+  assert.equal(unknownBodies.length, 1, 'unknown id: exactly one direct stream call');
+  assert.equal(unknownBodies[0].model, FLASH_ID, 'unknown id → flash direct (not MoA)');
+  assert.ok(!unknownBodies[0].messages.some((m) => JSON.stringify(m).includes('参考顾问')), 'no MoA aggregator prompt');
+  server.close();
+  server.closeAllConnections?.();
+  ok('unknown model id degrades to flash direct (no silent MoA)');
+}
+{
+  // 直连 pro：预算闸门（空账本 → 预算为 0 → 拦截 → fallbackToFlash 降级 flash）。
+  const { server, seenBodies } = await startServer();
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 1, refTemps: [0.6],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'display',
+  });
+  const conn = { settings: { privacyFilter: 'display', aggregatorModel: undefined }, referenceWindow: 1024 * 1024 };
+  const messages = [{ role: 'user', content: 'hello' }];
+  await collect(pipeline.stream({ model: PRO_ID, messages, signal: undefined }, conn));
+  const proBodies = seenBodies.filter((b) => b.stream === true);
+  assert.equal(proBodies.length, 1, 'direct pro gated: one stream call');
+  assert.equal(proBodies[0].model, FLASH_ID, 'direct pro with empty budget → fallbackToFlash demotes to flash');
+  server.close();
+  server.closeAllConnections?.();
+  ok('direct pro passes V4P gate (demoted to flash on empty budget)');
+}
+{
+  // 直连 pro + fallbackToFlash=false → 报错。
+  const { server } = await startServer();
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 1, refTemps: [0.6],
+    fallbackToFlash: false, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'display',
+  });
+  const conn = { settings: { privacyFilter: 'display', aggregatorModel: undefined }, referenceWindow: 1024 * 1024 };
+  const messages = [{ role: 'user', content: 'hello' }];
+  let threw = null;
+  try {
+    await collect(pipeline.stream({ model: PRO_ID, messages, signal: undefined }, conn));
+  } catch (e) { threw = e; }
+  server.close();
+  server.closeAllConnections?.();
+  assert.ok(threw instanceof LlmError, 'direct pro gate blocks without fallback');
+  assert.equal(threw.code, 'BUDGET_RATIO_EXCEEDED', 'gate block code');
+  ok('direct pro gate blocks when fallbackToFlash=false');
 }
 
 console.log(`\n✅ ALL ${passed} SMOKE GROUPS PASSED`);

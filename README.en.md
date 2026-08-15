@@ -28,9 +28,11 @@ The model picker offers three models:
 
 | Model | Meaning |
 |---|---|
-| **`deepseek-v4-mix`** (MoA Mix) | **Full MoA pipeline**: router → reference advisors ×N (flash, parallel) → aggregator (pro or flash) → stream. Costs N+2 calls (1 router + N refs + 1 aggregator) |
-| **`deepseek-v4-pro`** | **Direct single V4 Pro** (no MoA: no router/refs/aggregator overhead) |
-| **`deepseek-v4-flash`** | **Direct single V4 Flash** (same, cheapest/fastest) |
+| **`deepseek-v4-mix`** (MoA Mix) | **Full MoA pipeline**: router → reference advisors ×N (flash, parallel) → aggregator (pro or flash) → stream. Costs N+2 calls (1 router + N refs + 1 aggregator); aggregator pro is V4P-gated |
+| **`deepseek-v4-pro`** | **Direct single V4 Pro** (no MoA overhead); **still V4P-gated** (anti-footgun: demotes to flash on empty budget or errors per settings) |
+| **`deepseek-v4-flash`** | **Direct single V4 Flash** (no MoA, cheapest/fastest; **not gated**) |
+
+> Any **unknown model id** (outside the three above) is treated as **flash direct** — it never silently triggers the expensive MoA path.
 
 ## Highlights
 
