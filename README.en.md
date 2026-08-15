@@ -50,7 +50,7 @@ The model picker offers three models:
 # bundle: enters the profile layer stack (restart web)
 dsh plugin --profile web add github:beimianism/Hermeslike-Mixagent-MoA
 
-# or local path
+# or local dev path (use your own)
 dsh plugin --profile web add /path/to/hermeslike-moa
 ```
 

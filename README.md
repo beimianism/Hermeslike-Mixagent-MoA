@@ -49,7 +49,7 @@
 # bundle:进入 profile layer stack(重启 web 生效)
 dsh plugin --profile web add github:beimianism/Hermeslike-Mixagent-MoA
 
-# 或 本地路径
+# 或 本地开发路径(换成你的实际路径)
 dsh plugin --profile web add /path/to/hermeslike-moa
 ```
 

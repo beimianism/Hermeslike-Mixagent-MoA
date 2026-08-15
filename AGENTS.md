@@ -51,5 +51,5 @@ configures the model mix, mirroring Hermes' model-mix config.
 ## Install (dev-locally)
 
 ```bash
-dsh plugin --profile web add /path/to/hermeslike-moa
+dsh plugin --profile web add /path/to/hermeslike-moa   # ← 换成你的实际路径
 ```
