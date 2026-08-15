@@ -1,17 +1,28 @@
 # hermeslike-moa
 
 DSH (`dsh.bundle`) plugin: Hermes-style Mixture-of-Agents request aggregator.
-Registers a dsh-llm `LlmAdapter` (providers `deepseek` + optional `go`) that
-routes every model call through: V4F router → N parallel reference advisors
+Registers a dsh-llm `LlmAdapter` (providers `deepseek-moa` + optional `go-moa`)
+that routes every model call through: V4F router → N parallel reference advisors
 (Hermes-faithful advisory view, redacted) → aggregator stream (V4P triple-gate
-cost guard), with go→official failover.
+cost guard), with go→official failover. A settings section (web settings form)
+configures the model mix, mirroring Hermes' model-mix config.
 
 ## Layout
 
-- `package.json` — manifest: `name: hermeslike-moa`, `dsh.bundle.patch → cordis.patch.yml`.
+- `package.json` — manifest: `name: hermeslike-moa`, `dsh.bundle.patch → cordis.patch.yml`,
+  `dsh.client → ./client/index.js` (platform web).
 - `cordis.patch.yml` — bundle row `insert` referencing `name: 'hermeslike-moa'`.
-- `index.js` — `apply(ctx, config)`: config parse + `ctx.llm.registerAdapter`.
-- `lib/` — `adapter.js`, `pipeline.js`, `router.js`, `reference.js`, `wire.js`, `ledger.js`, `prices.js`, `prompts.js`.
+- `index.js` — `apply(ctx, config)`: settings wiring (`installSettingsSection`,
+  `registerConfigurableProviders`) + `ctx.llm.registerAdapter` (idempotent via
+  handle.replace) + `/hermeslike` settings RPC (`getConfig` masked / `setConfig`
+  merge-write, native-bundle `connection.rpc.handle` route).
+- `client/index.js` — web client half: registers `settings.section`
+  (`id: 'hermeslike-moa'`) with the full MoA config form (keys, reference
+  count/temperatures, aggregator, V4P gates, privacy). Official Models page
+  disables third-party provider editors (`layoutOf` is hardcoded), so this page
+  is the plugin's own settings surface.
+- `lib/` — `adapter.js`, `pipeline.js`, `router.js`, `reference.js`, `wire.js`,
+  `ledger.js`, `prices.js`, `prompts.js`, `settings.js`.
 
 ## Build / release notes
 
@@ -22,6 +33,14 @@ cost guard), with go→official failover.
 ## Testing
 
 - `pnpm check` — syntax-validate every module.
+- `node scripts/smoke.mjs` — regression smoke suite against a local mock
+  DeepSeek-compatible HTTP server (no real keys): verifies the dsh-llm
+  StreamChunk contract (block-end carries full text, reasoning/tool-call
+  blocks, error taxonomy, EMPTY_RESPONSE), the MoA pipeline end-to-end
+  (router → references → aggregator, aggregator-failure fallback), and the
+  advisory-view semantics. Requires a dev-only junction so
+  `@deepseek-ai/dsh-llm` resolves from this repo:
+  `node_modules/@deepseek-ai/dsh-llm → <profile pnpm closure>/@deepseek-ai/dsh-llm`.
 - Module smoke tests: import `lib/reference.js` / `lib/ledger.js` standalone
   (they have no dsh-llm import; `wire.js`/`adapter.js`/`pipeline.js` import
   `@deepseek-ai/dsh-llm`, available inside the profile pnpm closure).

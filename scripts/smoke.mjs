@@ -1,0 +1,314 @@
+// hermeslike-moa · smoke
+// Regression smoke tests for the fixed wire/pipeline/reference modules,
+// run against a local mock DeepSeek-compatible HTTP server (no real keys).
+//
+// Requires @deepseek-ai/dsh-llm resolvable from this repo — dev-only, create
+// a junction into the profile pnpm closure first:
+//   node_modules/@deepseek-ai/dsh-llm → <npx cache>/node_modules/@deepseek-ai/dsh-llm
+// Run: node scripts/smoke.mjs   (exit 0 = all assertions pass)
+
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { LlmError } from '@deepseek-ai/dsh-llm';
+import { streamRaw } from '../lib/wire.js';
+import { MoaPipeline } from '../lib/pipeline.js';
+import { MoaAdapter } from '../lib/adapter.js';
+import {
+  buildReferenceMessages,
+  redactReferenceText,
+  trimMessagesForReference,
+} from '../lib/reference.js';
+
+let passed = 0;
+function ok(name) { passed++; console.log(`  ✓ ${name}`); }
+
+// ── Mock provider server ────────────────────────────────────────────────
+// Routes by the system prompt it sees:
+//   "task router"      → router JSON decision
+//   "reference advisor"→ one-shot reference text
+//   otherwise          → streaming aggregator response
+function startServer({ aggregatorMode = 'stream', aggregatorError = null, idle = false } = {}) {
+  return new Promise((resolve) => {
+    const seenBodies = [];
+    const server = http.createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      seenBodies.push(body);
+      const system = (body.messages || []).find((m) => m.role === 'system')?.content || '';
+      const model = body.model || '';
+      const sendJson = (obj) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+
+      if (system.includes('task router')) {
+        // Router is a one-shot call.
+        sendJson({
+          choices: [{ message: { content: '{"needs_pro": false, "task_type": "terminal", "reason": "smoke"}' } }],
+          usage: { prompt_tokens: 50, completion_tokens: 10 },
+        });
+        return;
+      }
+      if (system.includes('reference advisor')) {
+        sendJson({
+          choices: [{ message: { content: `ref-advice-for-${model}` } }],
+          usage: { prompt_tokens: 200, completion_tokens: 30 },
+        });
+        return;
+      }
+      // Aggregator: streaming SSE unless told otherwise.
+      if (aggregatorMode === 'error') {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'boom' } }));
+        return;
+      }
+      if (aggregatorMode === 'empty') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const payloads = [
+        { choices: [{ delta: { reasoning_content: 'think-a' } }] },
+        { choices: [{ delta: { content: 'final-answer-' } }] },
+        { choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] },
+        { usage: { prompt_tokens: 1000, prompt_cache_hit_tokens: 300, prompt_cache_miss_tokens: 100, completion_tokens: 42 } },
+      ];
+      for (const p of payloads) {
+        res.write(`data: ${JSON.stringify(p)}\n\n`);
+      }
+      if (!idle) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      } else {
+        res.end(); // end without [DONE] (idle mode: no stall test here)
+      }
+    });
+    server.listen(0, '127.0.0.1', () => resolve({ server, seenBodies }));
+  });
+}
+
+async function collect(generator) {
+  const chunks = [];
+  for await (const c of generator) chunks.push(c);
+  return chunks;
+}
+
+function textOf(chunks) {
+  return chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
+}
+function reasoningOf(chunks) {
+  return chunks.filter((c) => c.type === 'reasoning-delta').map((c) => c.text).join('');
+}
+
+// ── 1. wire.js: block-end carries FULL text; reasoning is a separate block ──
+console.log('\n[1] wire.js streamRaw block/stream contract');
+{
+  const { server, seenBodies } = await startServer();
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const chunks = await collect(streamRaw(provider, 'deepseek-v4-flash', [{ role: 'user', content: 'hi' }], {}));
+  server.close();
+  assert.equal(textOf(chunks), 'final-answer-ok', 'text-deltas assemble to full answer');
+  assert.equal(reasoningOf(chunks), 'think-a', 'reasoning deltas are separate');
+  const textEnd = chunks.find((c) => c.type === 'block-end' && c.block.type === 'text');
+  assert.equal(textEnd.block.text, 'final-answer-ok', 'block-end carries FULL assembled text (critical fix)');
+  const reasoningEnd = chunks.find((c) => c.type === 'block-end' && c.block.type === 'reasoning');
+  assert.equal(reasoningEnd.block.text, 'think-a', 'reasoning block-end carries its own text');
+  assert.ok(chunks.some((c) => c.type === 'usage' && c.usage.inputTokens === 700), 'usage disjoint (1000-300)');
+  const finish = chunks[chunks.length - 1];
+  assert.equal(finish.type, 'finish');
+  assert.equal(finish.reason.kind, 'stop');
+  ok('full stream contract');
+}
+
+// ── 2. wire.js: error mapping → llm-retry-compatible codes ───────────────
+console.log('\n[2] wire.js error classification');
+{
+  const cases = [
+    { status: 429, headers: { 'retry-after': '3' }, expect: 'RATE_LIMIT', retryAfter: 3000 },
+    { status: 500, expect: 'SERVER' },
+    { status: 401, expect: 'AUTH' },
+    { status: 401, body: { error: { message: 'Authentication Fails, Your api key: sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890 is invalid' } }, expect: 'AUTH', redact: true },
+    { status: 400, body: { error: { message: 'This model\'s maximum context length is 65536 tokens' } }, expect: 'CONTEXT_WINDOW_EXCEEDED' },
+    { status: 402, expect: 'HTTP_402' },
+  ];
+  for (const tc of cases) {
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(tc.status, tc.headers || { 'content-type': 'application/json' });
+        res.end(JSON.stringify(tc.body || { error: { message: 'err' } }));
+      });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+    let error = null;
+    try {
+      await collect(streamRaw(provider, 'm', [{ role: 'user', content: 'x' }], {}));
+    } catch (e) { error = e; }
+    server.close();
+    server.closeAllConnections?.();
+    assert.ok(error instanceof LlmError, `throws LlmError for ${tc.status}`);
+    assert.equal(error.code, tc.expect, `code for ${tc.status} = ${tc.expect}`);
+    if (tc.retryAfter !== undefined) {
+      // LlmError keeps provider facts on `.failure` (not own properties).
+      assert.equal(error.failure.providerRetryAfterMs, tc.retryAfter, 'retry-after parsed');
+    }
+    if (tc.redact === true) {
+      // 安全：上游错误 message 回显的 key 必须被脱敏，不得进入 LlmError/日志/UI。
+      assert.ok(!error.message.includes('sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'), 'error message redacts echoed key');
+      assert.ok(error.message.includes('sk-***'), 'error message shows redacted marker');
+      assert.ok(!error.failure.message.includes('sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890'), 'failure payload redacts echoed key');
+    }
+  }
+  ok('error codes map to retryable taxonomy (429→RATE_LIMIT, 5xx→SERVER, …)');
+}
+
+// ── 3. wire.js: EMPTY_RESPONSE on zero-content stop ─────────────────────
+console.log('\n[3] wire.js EMPTY_RESPONSE detection');
+{
+  const { server } = await startServer({ aggregatorMode: 'empty' });
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const chunks = await collect(streamRaw(provider, 'm', [{ role: 'user', content: 'x' }], {}));
+  server.close();
+  const finish = chunks[chunks.length - 1];
+  assert.equal(finish.reason.kind, 'error');
+  assert.equal(finish.reason.failure.code, 'EMPTY_RESPONSE');
+  ok('empty completion maps to EMPTY_RESPONSE error finish');
+}
+
+// ── 4. pipeline.js: full MoA flow with real HTTP mock ───────────────────
+console.log('\n[4] pipeline full MoA flow (router → refs → aggregator)');
+{
+  const { server, seenBodies } = await startServer();
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 2, refTemps: [0.5, 0.8],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'full',
+  });
+  const conn = { settings: { privacyFilter: 'full', aggregatorModel: undefined, referenceReasoningEffort: 'max', aggregatorReasoningEffort: 'high' }, referenceWindow: 1024 * 1024 };
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'list files please' },
+  ];
+  const chunks = await collect(pipeline.stream({ model: 'deepseek-v4-mix', messages, signal: undefined, sessionId: 's1', reasoningEffort: 'high' }, conn));
+  server.close();
+  assert.equal(textOf(chunks), 'final-answer-ok', 'aggregator text reaches caller');
+  const textEnd = chunks.find((c) => c.type === 'block-end' && c.block.type === 'text');
+  assert.equal(textEnd.block.text, 'final-answer-ok', 'block-end full text through pipeline');
+  // 逻辑检查：思考强度分槽透传 —— 参考调用 reasoning_effort=max（设置覆盖），
+  // 聚合调用 reasoning_effort=high（设置覆盖），均非会话级 high。
+  const refBody = seenBodies.find((b) => b.messages.some((m) => m.role === 'system' && (m.content || '').includes('reference advisor')));
+  const aggBody = seenBodies.find((b) => b.stream === true && b.messages.some((m) => m.role === 'user' && JSON.stringify(m).includes('聚合模型')));
+  assert.ok(refBody && refBody.reasoning_effort === 'max', 'reference slot effort=max from settings');
+  assert.ok(aggBody && aggBody.reasoning_effort === 'high', 'aggregator slot effort=high from settings');
+  ok('pipeline streams aggregator answer with correct blocks');
+}
+
+// ── 5. pipeline.js: aggregator failure → joined-reference fallback ONLY on
+//        the final (official) channel; non-official failures propagate so the
+//        adapter can switch channels ─────────────────────────────────────
+console.log('\n[5] pipeline aggregator-failure semantics');
+{
+  const { server } = await startServer({ aggregatorMode: 'error' });
+  const provider = { name: 'official', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 1, refTemps: [0.6],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'display',
+  });
+  const conn = { settings: { privacyFilter: 'display', aggregatorModel: undefined }, referenceWindow: 1024 * 1024 };
+  const chunks = await collect(pipeline.stream({ model: 'deepseek-v4-mix', messages: [{ role: 'user', content: 'task' }], signal: undefined }, conn));
+  server.close();
+  const text = textOf(chunks);
+  assert.ok(text.includes('ref-advice-for-deepseek-v4-flash'), 'official fallback = joined reference advice');
+  const finish = chunks[chunks.length - 1];
+  assert.equal(finish.reason.kind, 'stop', 'official fallback ends cleanly');
+  ok('official channel: aggregator failure falls back to reference advice');
+}
+{
+  const { server } = await startServer({ aggregatorMode: 'error' });
+  const provider = { name: 'go', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 1, refTemps: [0.6],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'display',
+  });
+  const conn = { settings: { privacyFilter: 'display', aggregatorModel: undefined }, referenceWindow: 1024 * 1024 };
+  let threw = null;
+  try {
+    await collect(pipeline.stream({ model: 'deepseek-v4-mix', messages: [{ role: 'user', content: 'task' }], signal: undefined }, conn));
+  } catch (e) { threw = e; }
+  server.close();
+  assert.ok(threw instanceof LlmError, 'non-official channel failure propagates');
+  assert.equal(threw.code, 'SERVER', 'propagated error keeps its code');
+  ok('go channel: aggregator failure propagates (adapter can fail over)');
+}
+
+// ── 6. reference.js unit semantics ─────────────────────────────────────
+console.log('\n[6] reference.js advisory-view semantics');
+{
+  // Fresh user prompt → exactly one user turn at the end (no double-user).
+  const fresh = buildReferenceMessages([{ role: 'user', content: 'hi' }]);
+  const userTurns = fresh.filter((m) => m.role === 'user').length;
+  assert.equal(userTurns, 1, 'fresh prompt: single trailing user turn (Hermes behavior)');
+  assert.equal(fresh[fresh.length - 1].role, 'user');
+  // Assistant-final → synthetic advisory appended.
+  const afterAction = buildReferenceMessages([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'thinking', tool_calls: [{ name: 'ls', arguments: '{}' }] },
+    { role: 'tool', content: 'a'.repeat(9000) },
+  ]);
+  assert.equal(afterAction[afterAction.length - 1].content, '[The conversation above is the current state of the task. Give your most intelligent judgement: what is going on, what should happen next, what risks or mistakes you see, and how the acting agent should proceed.]');
+  const assistantTurn = afterAction.find((m) => m.role === 'assistant');
+  assert.ok(assistantTurn.content.includes('[called tool: ls]'), 'tool call rendered');
+  assert.ok(assistantTurn.content.includes('[tool result:') && assistantTurn.content.includes('omitted'), 'tool result head+tail preview');
+  assert.ok(!afterAction.some((m) => m.role === 'tool'), 'zero tool-role messages');
+  // Leading tool result with no preceding assistant → kept, not dropped.
+  const leading = buildReferenceMessages([
+    { role: 'user', content: 'go' },
+    { role: 'tool', content: 'orphan result' },
+    { role: 'assistant', content: 'done' },
+  ]);
+  assert.ok(leading.some((m) => m.role === 'assistant' && m.content.includes('orphan result')), 'orphan tool result kept');
+  // Redaction masks secrets, leaves SHAs/dates alone.
+  const red = redactReferenceText('sk-abc123def456ghi789jkl, my@email.com, sha256:deadbeef 2026-08-15');
+  assert.ok(!red.includes('sk-abc123') && !red.includes('my@email.com'), 'secrets masked');
+  assert.ok(red.includes('deadbeef') && red.includes('2026-08-15'), 'SHAs/dates untouched');
+  // Trim keeps system + user-first invariant.
+  const long = [
+    { role: 'system', content: 'SYS' },
+    ...Array.from({ length: 200 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', content: 'x'.repeat(300) })),
+    { role: 'assistant', content: 'tail' },
+  ];
+  const trimmed = trimMessagesForReference(long, 8000, 512);
+  assert.ok(trimmed.length < long.length, 'trim drops oldest frames');
+  assert.equal(trimmed[0].role, 'system', 'system kept');
+  assert.equal(trimmed[1].role, 'user', 'user-first invariant');
+  assert.equal(trimmed[trimmed.length - 1], long[long.length - 1], 'trailing turn kept');
+  ok('advisory view semantics');
+}
+
+// ── 7. adapter.js: go-cooldown demotion (failures decay, not forever) ───
+console.log('\n[7] adapter go-cooldown demotion');
+{
+  const mkPipeline = (name) => new MoaPipeline({ name, endpoint: 'http://mock', apiKey: 'k' }, {
+    windowMs: 3600000, ratio: 0.5, refCount: 1, refTemps: [0.5],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+  });
+  const go = mkPipeline('go');
+  const official = mkPipeline('official');
+  const adapter = new MoaAdapter(() => ({}));
+  adapter.pipelines = [go, official];
+  adapter.goIndex = 0;
+  assert.equal(adapter.activePipeline(), go, 'fresh: go preferred');
+  go.failures = 3;
+  go.lastFailureAt = Date.now();
+  assert.equal(adapter.activePipeline(), official, '3 failures in window → official');
+  go.lastFailureAt = Date.now() - 6 * 60 * 1000;
+  assert.equal(adapter.activePipeline(), go, 'cooldown elapsed → go retried');
+  assert.equal(go.failures, 0, 'failures reset on cooldown recovery');
+  ok('go cooldown demotion semantics');
+}
+
+console.log(`\n✅ ALL ${passed} SMOKE GROUPS PASSED`);
+process.exit(0);

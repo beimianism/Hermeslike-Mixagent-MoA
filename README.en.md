@@ -10,7 +10,7 @@
 
 ---
 
-`hermeslike-moa` is a DSH plugin (`dsh.bundle`). It registers a dsh-llm `LlmAdapter` (provider route `deepseek`, plus `go` when an OpenCode Go key is configured); every model request routed to those providers runs the MoA pipeline:
+`hermeslike-moa` is a DSH plugin (`dsh.bundle`). It registers a dsh-llm `LlmAdapter` (provider route `deepseek-moa`, plus `go-moa` when an OpenCode Go key is configured); every model request routed to those providers runs the MoA pipeline:
 
 ```
 user request
@@ -22,8 +22,19 @@ user request
   → streaming passthrough (standard dsh-llm StreamChunk)
 ```
 
+## The three model entries
+
+The model picker offers three models:
+
+| Model | Meaning |
+|---|---|
+| **`deepseek-v4-mix`** (MoA Mix) | **Full MoA pipeline**: router → reference advisors ×N (flash, parallel) → aggregator (pro or flash) → stream. Costs N+2 calls (1 router + N refs + 1 aggregator) |
+| **`deepseek-v4-pro`** | **Direct single V4 Pro** (no MoA: no router/refs/aggregator overhead) |
+| **`deepseek-v4-flash`** | **Direct single V4 Flash** (same, cheapest/fastest) |
+
 ## Highlights
 
+- **`mix` model category**: the model picker now lists **`MoA Mix · 模型混合`** (`deepseek-v4-mix`) — selecting it pins the full MoA pipeline (a "simulate selection" entry); the aggregator model still follows settings/router; `flash`/`pro` remain explicit aggregator choices.
 - **Hermes-faithful advisory view** (`lib/reference.js`, modeled on Hermes `moa_loop.py`): drops the acting agent's system prompt, renders `tool_calls` as `[called tool: name(args)]`, folds each tool result (head+tail preview, 4000-char budget) into the preceding assistant turn, emits **zero tool-role messages** (strict-provider safe), appends a synthetic user judgement instruction so the view ends on user.
 - **Redaction**: centralized secret shapes (sk-/Bearer/JWT/private keys/DB URLs) + safe email/phone regexes (delimited, never mangling SHAs/IDs/dates).
 - **Context trim**: rough token estimate, drop oldest frames, keep user-first invariant, keep trailing synthetic instruction.
@@ -43,20 +54,57 @@ dsh plugin --profile web add /path/to/hermeslike-moa
 
 > Public `@deepseek-ai/*` and `cordis` deps are intentionally undeclared (injected by the profile pnpm closure).
 
-## Configuration
+## System settings (recommended)
 
-Provide via the plugin row `config:` in the profile `cordis.patch.yml` or env vars:
+The plugin ships its own **web settings page** (Settings → Hermeslike MoA,
+rendered by its client half — the official Models page disables third-party
+provider editors). Every field has a ⓘ hover tooltip, and each API-key field
+shows a live health diagnostic (`keyHealth`):
+
+- **Enable / disable** the MoA aggregator.
+- **API keys (type them right here, robustness-first)**: the form has two
+  write-only password fields — `DeepSeek API key` and `OpenCode Go API key`.
+  Type a key directly in the settings UI and it takes effect (stored locally
+  in `settings.yaml`, never echoed back, stripped on the wire); leave blank to
+  fall back to the env refs (`apiKeyEnv`/`goApiKeyEnv`, resolved via
+  credentials/environment). If both are empty: missing official key → requests
+  fail 401; missing Go key → Go channel just disabled. Health shows
+  "✓ valid / ✗ malformed reason" live.
+- **Model mix**:
+  - `reference advisor count` (1–8, default 3)
+  - `reference temperatures` (in order)
+  - `aggregator model`: auto (router decides) / flash / pro (V4P-gated) —
+    the Hermes aggregator-slot equivalent
+  - `prefer Go channel`: OpenCode Go subscription first; auto-switch to
+    official after 3 consecutive failures
+- **V4P triple gate**: budget multiple / per-window cap / min interval /
+  degrade-to-flash on gate block
+- **Privacy**: advisor-output redaction level
+- API keys are configured in the credentials seam (referencing env var names
+  like `DEEPSEEK_API_KEY`, never literal secrets)
+
+The settings document holds the `hermeslike-moa:` section; the plugin row
+`config:` in `cordis.patch.yml` acts as the composition base (user overrides
+win).
+
+## Configuration (composition base)
+
+These fields default from the plugin row `config:` in `cordis.patch.yml`;
+user settings override them:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `apiKey` / `DEEPSEEK_API_KEY` | — | DeepSeek official key (one required) |
-| `goApiKey` / `OPENCODE_API_KEY` | — | OpenCode Go key (optional; enables dual channel) |
+| `apiKeyEnv` / `DEEPSEEK_API_KEY` | `DEEPSEEK_API_KEY` | DeepSeek official key env ref |
+| `goApiKeyEnv` / `OPENCODE_API_KEY` | `OPENCODE_API_KEY` | OpenCode Go key env ref (empty disables Go) |
 | `endpoint` | `https://api.deepseek.com/chat/completions` | official endpoint |
 | `goEndpoint` | `https://opencode.ai/api/v1/chat/completions` | Go endpoint |
+| `enabled` | `true` | master switch |
 | `ratio` | `0.5` | V4P look-ahead pool ratio (F×ratio−P) |
 | `windowMs` | `3600000` | ledger rolling window |
 | `refCount` | `3` | reference advisor count |
 | `refTemps` | `[0.5,0.8,1.1]` | per-reference temperature |
+| `aggregatorModel` | `auto` | aggregator model (auto/flash/pro) |
+| `preferGo` | `true` | prefer Go channel |
 | `fallbackToFlash` | `true` | degrade V4F when gate blocks V4P |
 | `minBudgetMultiple` | `3` | gate: budget multiple |
 | `maxProPerWindow` | `3` | gate: V4P per-window cap |
@@ -69,8 +117,8 @@ Example:
     - id: hermeslike-moa
       name: 'hermeslike-moa'
       config:
-        apiKey: !!js process.env.DEEPSEEK_API_KEY
-        goApiKey: !!js process.env.OPENCODE_API_KEY
+        apiKeyEnv: DEEPSEEK_API_KEY
+        goApiKeyEnv: OPENCODE_API_KEY
         ratio: 0.5
         refCount: 3
 ```
@@ -90,7 +138,8 @@ hermeslike-moa/
 │   ├── wire.js            # HTTP one-shot/stream + TokenUsage normalization
 │   ├── ledger.js          # spend ledger + V4P triple gate
 │   ├── prices.js          # price table
-│   └── prompts.js         # three system prompts
+│   ├── prompts.js         # three system prompts
+│   └── settings.js        # settings schema (web settings form) + resolution
 └── README / README.en
 ```
 

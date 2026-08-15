@@ -1,4 +1,11 @@
 - insert:
     - id: hermeslike-moa
       name: 'hermeslike-moa'
-      config: {}
+      config:
+        enabled: true
+        apiKeyEnv: DEEPSEEK_API_KEY
+        goApiKeyEnv: OPENCODE_API_KEY
+        refCount: 3
+        aggregatorModel: auto
+        preferGo: true
+        ratio: 0.5

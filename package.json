@@ -6,12 +6,15 @@
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./client/index.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
     "lib",
+    "scripts",
+    "docs",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
@@ -21,10 +24,17 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-connection"
+      ]
     }
   },
   "scripts": {
-    "check": "node --check index.js && node --check lib/adapter.js && node --check lib/pipeline.js && node --check lib/router.js && node --check lib/reference.js && node --check lib/ledger.js && node --check lib/prices.js && node --check lib/prompts.js && node --check lib/wire.js"
+    "check": "node --check index.js && node --check lib/adapter.js && node --check lib/pipeline.js && node --check lib/router.js && node --check lib/reference.js && node --check lib/ledger.js && node --check lib/prices.js && node --check lib/prompts.js && node --check lib/wire.js && node --check lib/settings.js"
   },
   "keywords": [
     "dsh",
