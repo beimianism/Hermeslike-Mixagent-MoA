@@ -110,7 +110,7 @@ export function apply(ctx, config) {
     return conn;
   };
 
-  const adapter = new MoaAdapter(getConnection);
+  const adapter = new MoaAdapter(getConnection, { logger: ctx.logger });
 
   // Surface the provider routes in the model settings page.
   // ⚠️ 用独立 provider 名（deepseek-moa/go-moa）——llm-pi-ai（官方 Models 页）
@@ -174,7 +174,7 @@ export function apply(ctx, config) {
     'enabled', 'apiKeyEnv', 'endpoint', 'goApiKeyEnv', 'goEndpoint',
     'refCount', 'refTemps', 'aggregatorModel',
     'referenceReasoningEffort', 'aggregatorReasoningEffort',
-    'preferGo', 'ratio',
+    'preferGo', 'fanout', 'showProgress', 'ratio',
     'windowMs', 'fallbackToFlash', 'minBudgetMultiple', 'maxProPerWindow',
     'minProIntervalMs', 'privacyFilter',
   ];

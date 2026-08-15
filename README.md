@@ -66,6 +66,8 @@ dsh plugin --profile web add /path/to/hermeslike-moa
   - `参考温度`(按顺序对应各参考)
   - `聚合模型`:auto(路由器判定)/ flash / pro(受 V4P 闸门约束)——对应 Hermes 的 aggregator slot
   - **`参考顾问思考强度`(flash)** 与 **`聚合模型思考强度`**:每槽独立(off / high / max / auto=跟随会话),透传上游 `reasoning_effort`
+  - **`参考扇出节奏`**:`user_turn`(默认)=每用户轮只跑一次参考,agent 工具步骤复用轮首指导(Hermes 语义,省成本);`per_iteration`=每步重跑(参考见最新状态,贵)
+  - **`显示 MoA 进度`**:在流式输出的思考区显示 "🔄 MoA: 参考 2/3 完成…" / "聚合中…"(可关闭)
   - `优先 Go 通道`:OpenCode Go 订阅额度优先,连续 3 次失败切官方
 - **V4P 三重闸门**:预算倍数 / 窗口次数上限 / 最小间隔 / 闸门拦截时降级 Flash
 - **隐私**:参考输出脱敏级别(display=聚合输入保持原文;full=进入聚合提示词前先脱敏,适合简单/低频场景)
@@ -90,6 +92,8 @@ dsh plugin --profile web add /path/to/hermeslike-moa
 | `aggregatorModel` | `auto` | 聚合模型(auto/flash/pro) |
 | `referenceReasoningEffort` | `auto` | 参考顾问思考强度(off/high/max/auto) |
 | `aggregatorReasoningEffort` | `auto` | 聚合模型思考强度(off/high/max/auto) |
+| `fanout` | `user_turn` | 参考扇出节奏(user_turn/per_iteration) |
+| `showProgress` | `true` | 思考区显示 MoA 进度 |
 | `preferGo` | `true` | 优先 Go 通道 |
 | `fallbackToFlash` | `true` | 闸门拦截 V4P 时降级 V4F |
 | `minBudgetMultiple` | `3` | 闸门:预算倍数 |

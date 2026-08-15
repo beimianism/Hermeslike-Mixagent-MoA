@@ -376,5 +376,54 @@ console.log('\n[8] model routing semantics');
   ok('direct pro gate blocks when fallbackToFlash=false');
 }
 
+// ── 9. fanout cadence (user_turn): tool steps reuse turn-head refs;
+//        progress reasoning-delta blocks are emitted ──────────────────────
+console.log('\n[9] fanout cadence + progress');
+{
+  const { server, seenBodies } = await startServer();
+  const provider = { name: 'mock', endpoint: `http://127.0.0.1:${server.address().port}/chat/completions`, apiKey: 'sk-test' };
+  const pipeline = new MoaPipeline(provider, {
+    windowMs: 3600000, ratio: 0.5, refCount: 2, refTemps: [0.5, 0.8],
+    fallbackToFlash: true, minBudgetMultiple: 3, maxProPerWindow: 3, minProIntervalMs: 1,
+    privacyFilter: 'display', fanout: 'user_turn', showProgress: true,
+  });
+  const conn = { settings: { privacyFilter: 'display', aggregatorModel: undefined }, referenceWindow: 1024 * 1024 };
+  const countRefs = () => seenBodies.filter((b) => !b.stream && (b.messages || []).some((m) => m.role === 'system' && (m.content || '').includes('reference advisor'))).length;
+  const countAggs = () => seenBodies.filter((b) => b.stream === true).length;
+
+  // 轮首：user 消息 → 跑 router + 2 参考 + 聚合。
+  const turn1 = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'task one' }];
+  const chunks1 = await collect(pipeline.stream({ model: MIX_ID, messages: turn1, signal: undefined, sessionId: 's1' }, conn));
+  const refsAfterTurn = countRefs();
+  const aggsAfterTurn = countAggs();
+  assert.equal(refsAfterTurn, 2, 'turn head: 2 reference calls');
+  assert.equal(aggsAfterTurn, 1, 'turn head: 1 aggregator call');
+  // 进度块：参考完成 + 聚合中（reasoning-delta，专用 index 7000）。
+  const progress = chunks1.filter((c) => c.type === 'reasoning-delta' && c.index === 7000).map((c) => c.text).join(' ');
+  assert.ok(progress.includes('2 个并行分析中'), 'progress: fan-out start');
+  assert.ok(progress.includes('1/2') && progress.includes('2/2'), 'progress: per-ref completion');
+  assert.ok(progress.includes('聚合中'), 'progress: aggregating');
+
+  // 工具步骤：追加 assistant/tool（无新 user）→ 命中缓存：参考不重跑。
+  const turn2 = [...turn1,
+    { role: 'assistant', content: 'thinking', tool_calls: [{ name: 'ls', arguments: '{}' }] },
+    { role: 'tool', content: 'file list' },
+  ];
+  const chunks2 = await collect(pipeline.stream({ model: MIX_ID, messages: turn2, signal: undefined, sessionId: 's1' }, conn));
+  assert.equal(countRefs(), refsAfterTurn, 'tool step: references reused (no re-fanout)');
+  assert.equal(countAggs(), aggsAfterTurn + 1, 'tool step: aggregator runs again');
+  const progress2 = chunks2.filter((c) => c.type === 'reasoning-delta' && c.index === 7000).map((c) => c.text).join(' ');
+  assert.ok(progress2.includes('聚合中'), 'tool step: still announces aggregating');
+  assert.ok(!progress2.includes('并行分析中'), 'tool step: no new fan-out progress');
+
+  // 新用户轮 → 重跑参考。
+  const turn3 = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'task two' }];
+  await collect(pipeline.stream({ model: MIX_ID, messages: turn3, signal: undefined, sessionId: 's1' }, conn));
+  assert.equal(countRefs(), refsAfterTurn + 2, 'new user turn: references re-run');
+  server.close();
+  server.closeAllConnections?.();
+  ok('fanout cadence: user_turn reuses refs across tool steps, progress blocks emitted');
+}
+
 console.log(`\n✅ ALL ${passed} SMOKE GROUPS PASSED`);
 process.exit(0);

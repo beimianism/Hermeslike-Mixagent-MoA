@@ -99,6 +99,18 @@
 >   → 会话级 effort 可透传，设置页可独立覆盖参考/聚合。
 > - `wire.js` callOnce/streamRaw 透传 `reasoning_effort`（DeepSeek wire 字段）。
 
+> 2026-08-17 fanout cadence + 进度可见性（补齐与 Hermes 的最大差距）：
+> - `fanout: user_turn`（默认）——路由+参考只在每用户轮第一次跑，agent 工具步骤（无新
+>   user 消息）命中轮首缓存（`_turnKey` = sessionId + 到最后一个真实 user 为止的消息
+>   前缀 SHA-256），复用 refs 与路由决策；聚合器每步照跑（当步消息 + 轮首指导，Hermes
+>   user_turn 语义）。`per_iteration` = 每步重跑（原行为）。辅助调用（compaction/title，
+>   options.purpose 非空）不碰缓存。
+> - 进度可见性：参考逐个 await 并 yield `reasoning-delta`（专用 index 7000，合法 chunk，
+>   UI 思考区显示"🔄 MoA: 参考 k/N 完成…"、"聚合中…"）；`showProgress` 可关；另经
+>   `ctx.logger` 记录 `MoA: k/N refs done` 日志。兜底块 index 9000 不冲突。
+> - 设置页新增 `fanout` select 与 `showProgress` toggle（带 hint）；smoke 测试 9 验证
+>   轮首 2 参考/工具步骤零重跑/新轮重跑 + 进度块断言。
+
 ---
 
 ## 1. wire.js × dsh-llm-deepseek（传输层）—— 🔴 致命 bug 所在

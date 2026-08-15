@@ -118,6 +118,13 @@ window.__ModuleLoader__.load({
         hint: '聚合（执行）模型的思考强度，与参考顾问独立设置。' },
       { key: 'preferGo', label: '优先走 OpenCode Go 订阅（失败自动切官方）', type: 'toggle',
         hint: '开启则优先用 Go 订阅额度（省钱）。Go 连续失败会自动切换到官方按量通道。' },
+      { key: 'fanout', label: '参考扇出节奏', type: 'select', options: [
+        ['user_turn', 'user_turn — 每用户轮一次（省成本，推荐）'],
+        ['per_iteration', 'per_iteration — 每个工具步骤重跑（参考最新状态，贵）'],
+      ],
+        hint: 'agent 执行多步（写代码→测试→修复）时：user_turn 只在每轮第一次跑参考，后续步骤复用轮首指导（Hermes 默认）；per_iteration 每步重跑参考，参考能看到最新工具结果但成本成倍增加。' },
+      { key: 'showProgress', label: '显示 MoA 进度（思考区）', type: 'toggle',
+        hint: '在流式输出的"思考"区域显示进度（如 "🔄 MoA: 参考 2/3 完成…"、"聚合中…"），关闭则完全静默。' },
       { key: 'ratio', label: 'V4P 前瞻预算池比例（Flash已花 × ratio − Pro已花）', type: 'number', step: 0.1,
         hint: '控制敢不敢用 pro：允许的 pro 花费 ≈ flash 已花费 × 此比例。越高越敢用 pro，越低越保守。' },
       { key: 'windowMs', label: '记账滚动窗口（毫秒）', type: 'number', step: 60000,
