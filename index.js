@@ -49,7 +49,11 @@ export function apply(ctx, config) {
       if (credentials) {
         try {
           const resolved = await credentials.resolve(credentialRef(envRef));
-          if (resolved) return resolved;
+          // dsh-credentials resolve() returns { value, source } — unwrap the
+          // string. Returning the object turns the Bearer header into
+          // "[object Object]" and every request fails with a 401
+          // ("Authentication Fails, Your api key: ****ect] is invalid").
+          if (resolved && typeof resolved.value === 'string' && resolved.value) return resolved.value;
         } catch { /* fall through to env */ }
       }
       // 3) Process environment.
